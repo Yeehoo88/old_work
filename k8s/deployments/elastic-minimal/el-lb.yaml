@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: elastic-single-node-master-lb
+  namespace: el-mdb-logs
+  annotations:
+    service.beta.kubernetes.io/do-loadbalancer-network: "network-name"
+    service.beta.kubernetes.io/do-loadbalancer-size-unit: "1"
+spec:
+  type: LoadBalancer
+  selector:
+    release: "elasticsearch"
+    chart: "elasticsearch"
+    app: "elastic-single-node-master"
+  ports:
+    - name: http
+      protocol: TCP
+      port: 9200
+      targetPort: 9200
+

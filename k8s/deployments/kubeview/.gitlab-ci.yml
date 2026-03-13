@@ -1,0 +1,60 @@
+stages:
+  - kubeview
+
+deploy_kubeview:
+  stage: kubeview
+  image: "$REGISTRY/custom-images/utility-image:1.0.1"  
+  before_script:
+    - apk add --no-cache kubectl helm yq
+    - curl -o vault.zip https://nexus.example.com/other-repo/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      KCUR_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCUR_ROLE_ID\", \"secret_id\": \"$KCUR_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      RESPONSE=$(curl --request POST --header "X-Vault-Token: $KCUR_TOKEN" --data "{\"role_name\": \"$KCSR_ROLE_NAME\"}" $VAULT_ADDR/v1/auth/approle/role/$KCSR_ROLE_NAME/secret-id)
+      KCSR_SECRET_ID=$(echo $RESPONSE | jq -r '.data.secret_id')
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCSR_ROLE_ID\", \"secret_id\": \"$KCSR_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - HOST_KUBECONFIG=$(vault kv get -field=KUBECONFIG_INFRA secret/data/kubeconfigs)
+    - echo "$HOST_KUBECONFIG" > /tmp/host_kubeconfig
+    - export KUBECONFIG=/tmp/host_kubeconfig
+    - kubectl create namespace kubeview || true
+    - helm template . --namespace kubeview --set ingress.enabled=true --set rbac.create=true | yq e '.' -
+    - helm upgrade --install kubeview . --namespace kubeview --set ingress.enabled=true --set rbac.create=true
+    - kubectl rollout status deployment/kubeview --namespace=kubeview
+    - kubectl get all -n kubeview
+    - |
+      echo "Dashboard URL: https://$(yq '.ingress.hostname' values.yaml)"
+
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+
+delete_kubeview:
+  stage: kubeview
+  image: "$REGISTRY/custom-images/utility-image:1.0.1"  
+  before_script:
+    - apk add --no-cache kubectl helm
+    - curl -o vault.zip https://nexus.example.com/other-repo/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      KCUR_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCUR_ROLE_ID\", \"secret_id\": \"$KCUR_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      RESPONSE=$(curl --request POST --header "X-Vault-Token: $KCUR_TOKEN" --data "{\"role_name\": \"$KCSR_ROLE_NAME\"}" $VAULT_ADDR/v1/auth/approle/role/$KCSR_ROLE_NAME/secret-id)
+      KCSR_SECRET_ID=$(echo $RESPONSE | jq -r '.data.secret_id')
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCSR_ROLE_ID\", \"secret_id\": \"$KCSR_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - HOST_KUBECONFIG=$(vault kv get -field=KUBECONFIG_INFRA secret/data/kubeconfigs)
+    - echo "$HOST_KUBECONFIG" > /tmp/host_kubeconfig
+    - export KUBECONFIG=/tmp/host_kubeconfig
+    - helm uninstall kubeview --namespace kubeview || true
+    - kubectl delete namespace kubeview || true
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual

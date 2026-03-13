@@ -1,0 +1,65 @@
+# auth-sa-secret.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-agent-injector-sa
+  namespace: vault
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-agent-injector-auth-secret
+  namespace: vault
+  annotations:
+    kubernetes.io/service-account.name: vault-agent-injector-sa
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vault-agent-injector-role
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-agent-injector-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: vault-agent-injector-role
+subjects:
+- kind: ServiceAccount
+  name: vault-agent-injector-sa
+  namespace: vault
+
+
+kubectl get secret vault-agent-injector-auth-secret -n vault -o jsonpath='{.data.token}' | base64 --decode > injector-jwt.txt
+kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > ca.crt
+kubectl config view --raw -o jsonpath='{.clusters[0].cluster.server}'
+
+
+vault auth enable -path=infra-injector kubernetes
+
+vault write auth/infra-injector/config \
+  token_reviewer_jwt=@injector-jwt.txt \
+  kubernetes_host="https://example.com" \
+  kubernetes_ca_cert=@ca.crt
+
+
+annotations:
+  vault.hashicorp.com/agent-inject: "true"
+  vault.hashicorp.com/auth-path: "auth/infra-injector"
+  vault.hashicorp.com/role: "infra-secrets-read"
+  vault.hashicorp.com/secret-volume-path-username: "/k8sconfig/kubeconfig"
+  vault.hashicorp.com/agent-inject-secret-kubeconfig: "secret/infra/aboard"
+  vault.hashicorp.com/agent-inject-template-kubeconfig: |
+    {{`{{- with secret "secret/infra/aboard" -}}`}}
+    {{`{{ .Data.data.KUBECONFIG_Q8_RO }}`}}
+    {{`{{- end }}`}}

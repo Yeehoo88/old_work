@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Chart.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "k8s-auth"
+        vault.hashicorp.com/agent-inject-secret-kubeconfig: "secret/k8s-infra/kubeview"
+        vault.hashicorp.com/agent-inject-template-kubeconfig: |
+          {{`{{- with secret "secret/k8s-infra/kubeview" -}}`}}
+          {{`{{ .Data.data.KUBECONFIG_INFRA }}`}}
+          {{`{{- end }}`}}
+        vault.hashicorp.com/agent-inject-file-kubeconfig: "config"
+    spec:
+      serviceAccountName: {{ .Chart.Name }}
+      initContainers:
+        - name: symlink-kubeconfig
+          image: busybox
+          command:
+            - sh
+            - -c
+            - ln -s /vault/secrets/config /.kube/config
+          volumeMounts:
+            - name: shared-volume
+              mountPath: /.kube
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.service.targetPort }}
+          resources:
+            requests:
+              memory: {{ .Values.resources.requests.memory }}
+              cpu: {{ .Values.resources.requests.cpu }}
+            limits:
+              memory: {{ .Values.resources.limits.memory }}
+              cpu: {{ .Values.resources.limits.cpu }}
+          volumeMounts:
+            - name: shared-volume
+              mountPath: /.kube
+              readOnly: true
+      volumes:
+        - name: shared-volume
+          emptyDir: {}

@@ -1,0 +1,14 @@
+.helmignore
+.git
+.gitignore
+*.txt
+*.log
+*~
+tmp/
+temp/
+*.zip
+*.tar.gz
+*.bin
+ci/
+cd/
+pipeline/

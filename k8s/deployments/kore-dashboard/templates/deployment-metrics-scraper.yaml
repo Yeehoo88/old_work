@@ -1,0 +1,59 @@
+{{- if .Values.components.metricsscraper.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}-metricsscraper
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/part-of: kore-board
+    app.kubernetes.io/component: metricsscraper
+spec:
+  replicas: {{ .Values.components.metricsscraper.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: kore-board
+      app.kubernetes.io/component: metricsscraper
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kore-board
+        app.kubernetes.io/component: metricsscraper
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/auth-path: "auth/k8s-infra-injector"
+        vault.hashicorp.com/role: "k8s-infra-secrets-read"
+        vault.hashicorp.com/secret-volume-path-config: "/k8sconfig/kubeconfig"
+        vault.hashicorp.com/agent-inject-secret-config: "secret/k8s-infra/aboard"
+        vault.hashicorp.com/agent-inject-template-config: |
+          {{`{{- with secret "secret/k8s-infra/aboard" -}}`}}
+          {{`{{ .Data.data.KUBECONFIG_INFRA_RO }}`}}
+          {{`{{- end }}`}}
+    spec:
+      serviceAccountName: {{ .Chart.Name }}
+      containers:
+        - name: metricsscraper
+          image: "{{ .Values.components.metricsscraper.image.repository }}:{{ .Values.components.metricsscraper.image.tag }}"
+          imagePullPolicy: {{ .Values.components.metricsscraper.image.pullPolicy }}
+          args:
+            - --kubeconfig=/k8sconfig/kubeconfig/config
+            - --db-file=/app/data/metrics.db
+          ports:
+            - containerPort: {{ .Values.components.metricsscraper.service.targetPort }}
+              protocol: TCP
+          volumeMounts:
+            - mountPath: /k8sconfig
+              name: kubeconfig-volume
+            - mountPath: /app/data
+              name: data-volume
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsUser: 1001
+            runAsGroup: 2001
+          resources:
+            {{- toYaml .Values.components.metricsscraper.resources | nindent 12 }}
+      volumes:
+        - name: kubeconfig-volume
+          emptyDir: {}
+        - name: data-volume
+          emptyDir: {}
+{{- end }}

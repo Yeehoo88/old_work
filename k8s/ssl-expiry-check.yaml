@@ -1,0 +1,114 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ssl-expiry-check
+  namespace: monitoring
+spec:
+  schedule: "30 8 * * *"
+  timeZone: Europe/Moscow
+  concurrencyPolicy: Forbid
+  suspend: false
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          terminationGracePeriodSeconds: 60
+          containers:
+            - name: check-crt
+              image: alpine:3.19
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: TZ
+                  value: Europe/Moscow
+                - name: DOMAINS
+                  value: "example.com example.org example.net example.ru"
+                - name: SLACK_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: ssl-check-secrets
+                      key: slack-webhook
+                - name: TELEGRAM_BOT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: ssl-check-secrets
+                      key: telegram-token
+                - name: TELEGRAM_CHAT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: ssl-check-secrets
+                      key: telegram-chat-id
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -e
+                  
+                  echo "Installing dependencies..."
+                  apk add --no-cache curl openssl coreutils >/dev/null 2>&1
+
+                  if [ -z "$SLACK_WEBHOOK_URL" ] || [ -z "$TELEGRAM_BOT_TOKEN" ]; then
+                    echo "ERROR: Missing secrets (Slack or Telegram tokens)"
+                    exit 1
+                  fi
+
+                  for DOMAIN in $DOMAINS; do
+                    echo "Checking $DOMAIN ..."
+                    
+                    CERT_INFO=$(timeout 5 sh -c "echo | openssl s_client -servername $DOMAIN -connect $DOMAIN:443 2>/dev/null" | openssl x509 -noout -enddate -text 2>/dev/null) || {
+                      echo "Failed to connect or parse certificate for $DOMAIN"
+                      continue
+                    }
+
+                    EXPIRY_RAW=$(echo "$CERT_INFO" | grep 'Not After' | cut -d= -f2)
+                    
+                    if [ -z "$EXPIRY_RAW" ]; then
+                      echo "No expiry date found for $DOMAIN"
+                      continue
+                    fi
+
+                    EXPIRY_TS=$(date -d "$EXPIRY_RAW" +%s 2>/dev/null) || {
+                      echo "Failed to parse date format for $DOMAIN"
+                      continue
+                    }
+                    
+                    NOW_TS=$(date +%s)
+                    DIFF=$(( (EXPIRY_TS - NOW_TS) / 86400 ))
+
+                    ALT_NAMES=$(echo "$CERT_INFO" | grep -A1 "Subject Alternative Name" | tail -n1 | sed 's/DNS://g' | tr -d ' ' | tr ',' '\n')
+                    FORMATTED_SAN=""
+                    while IFS= read -r line; do
+                      if [ -n "$line" ]; then
+                        clean_line=$(echo "$line" | sed 's/\*/& (wildcard)/')
+                        FORMATTED_SAN="${FORMATTED_SAN}• ${clean_line}"$'\n'
+                      fi
+                    done <<< "$ALT_NAMES"
+
+                    echo "Domain: $DOMAIN, Days left: $DIFF"
+
+                    if [ "$DIFF" -lt 14 ]; then
+                      MESSAGE="⚠️ Сертификат *${DOMAIN}* истекает через *${DIFF}* дн.\n Дата: ${EXPIRY_RAW}\n\n*SAN:* \n${FORMATTED_SAN}"
+                      JSON_PAYLOAD=$(printf '{"text": "%s"}' "$(echo -e "$MESSAGE" | sed 's/"/\\"/g' | sed ':a;N;$!ba;s/\n/\\n/g')")
+
+                      if ! curl -sS -X POST -H 'Content-type: application/json' --data "$JSON_PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null; then
+                        echo "Failed to send Slack notification"
+                      else
+                        echo "Slack notification sent"
+                      fi
+
+                      TG_MESSAGE=$(echo -e "$MESSAGE" | sed 's/_/\\_/g' | sed 's/\*/\\*/g' | sed 's/\[/\\[/g' | sed 's/\]/\\]/g' | sed 's/(/\\(/g' | sed 's/)/\\)/g')
+
+                      if ! curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+                        -d chat_id="$TELEGRAM_CHAT_ID" \
+                        -d text="$TG_MESSAGE" \
+                        -d parse_mode="Markdown" > /dev/null; then
+                        echo "Failed to send Telegram notification"
+                      else
+                        echo "Telegram notification sent"
+                      fi
+                    else
+                      echo "$DOMAIN — OK ($DIFF days)"
+                    fi
+                  done
+                  echo "Check completed."

@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubeview-config
+  namespace: {{ .Values.namespace }}
+data:
+  config.yaml: |
+    listenAddress: 0.0.0.0:{{ .Values.service.targetPort }}

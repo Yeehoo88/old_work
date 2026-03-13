@@ -1,0 +1,98 @@
+stages:
+  - cleanup
+
+delete_namespaces:
+  tags: [ tag1 ]
+  image:
+    name: "nexus.registry.com/custom-images/helm:3.11"
+    entrypoint: ["/bin/sh", "-c"]
+  stage: cleanup
+  script:
+    - mkdir -p /root/.kube && echo "$KUBECONFIG_DEV" | base64 -d > /root/.kube/config
+    - chmod +x ./delete_namespaces.sh
+    - ./delete_namespaces.sh "$NS_TO_DELETE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $NS_TO_DELETE'
+
+cleanup_cors:
+  stage: cleanup
+  image:
+    name: "nexus.registry.com/custom-images/mongosh-kubectl:2.1"
+  needs:
+    - job: delete_namespaces
+      optional: true
+  before_script:
+    - curl -o vault.zip https://nexus.com/repository/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      VAULT_IP="ip-addr"
+      VAULT_HOST_NAME="vault.com"
+      if grep -q "$VAULT_HOST_NAME" /etc/hosts; then
+        echo "Host $VAULT_HOST_NAME already exists in /etc/hosts."
+      else
+        echo "$VAULT_IP $VAULT_HOST_NAME" | sudo tee -a /etc/hosts > /dev/null
+        echo "Added $VAULT_HOST_NAME to /etc/hosts."
+      fi
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$VAULT_ROLE_ID\", \"secret_id\": \"$VAULT_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - |
+      cleanup() {
+      rm -f "$KUBECONFIG_TEMP_FILE"
+      rm -f "$TLS_CA_TEMP_FILE"
+      }
+      trap cleanup EXIT
+      EXCEPTIONS=$(vault kv get -field=EXCEPTIONS secret/gitlab/cleanup-features)
+      MONGO_URI=$(vault kv get -field=MONGO_URI secret/gitlab/cleanup-features)
+      SUFFIX=$(vault kv get -field=SUFFIX secret/gitlab/cleanup-features) 
+      TLS_CA_FILE_CONTENT=$(vault kv get -field=TLS_CA_FILE secret/gitlab/cleanup-features)
+      TLS_CA_TEMP_FILE=$(mktemp)
+      echo "$TLS_CA_FILE_CONTENT" > "$TLS_CA_TEMP_FILE"
+      export TLS_CA_FILE="$TLS_CA_TEMP_FILE"
+      KUBECONFIG_CONTENT=$(vault kv get -field=KUBECONFIG secret/gitlab/cleanup-features)
+      KUBECONFIG_TEMP_FILE=$(mktemp)
+      echo "$KUBECONFIG_CONTENT" > "$KUBECONFIG_TEMP_FILE"
+      export KUBECONFIG="$KUBECONFIG_TEMP_FILE"
+      namespaces=$(kubectl get ns | grep feature | awk '{print $1}')
+      IFS=' ' read -r -a exceptions_array <<< "$EXCEPTIONS"
+      final_subdomains=("${exceptions_array[@]}")
+      for ns in $namespaces; do
+        if [[ ! " ${exceptions_array[@]} " =~ " ${ns} " ]]; then
+          suffixed_ns="${SUFFIX}-${ns}"
+          final_subdomains+=("$suffixed_ns")
+        fi
+      done
+      new_cors_subdomains_string=$(IFS=','; echo "${final_subdomains[*]}")
+      mongosh "$MONGO_URI" --tlsCAFile "$TLS_CA_FILE" --tlsAllowInvalidCertificates --eval "db['db_name'].updateOne({ _id: 'hosts' },{ \$set: { 'Value.CorsSubdomains': '$new_cors_subdomains_string' } })"
+      cors_subdomains=$(mongosh "$MONGO_URI" --tlsCAFile "$TLS_CA_FILE" --tlsAllowInvalidCertificates --eval "db['db_name'].findOne({ _id: 'hosts' }).Value.CorsSubdomains")
+      echo -e "Current CORS:\n$cors_subdomains"
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $NS_TO_DELETE'
+
+delete_values_files:
+  stage: cleanup
+  image:
+    name: alpine:latest
+  before_script:
+    - apk add --no-cache curl jq bash git
+    - curl -o vault.zip https://nexus.com/repository/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$VAULT_ROLE_ID\", \"secret_id\": \"$VAULT_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - |
+      GITLAB_API_URL=$(vault kv get -field=GITLAB_API_URL secret/gitlab/cleanup-features)
+      CI_BOT_TOKEN=$(vault kv get -field=CI_BOT_TOKEN secret/gitlab/cleanup-features)
+      BRANCH_NAME=$(vault kv get -field=BRANCH_NAME secret/gitlab/cleanup-features)
+      FILE_PATTERN=$(vault kv get -field=FILE_PATTERN secret/gitlab/cleanup-features)
+      chmod +x delete_values_files.sh
+      bash delete_values_files.sh \"$CI_BOT_TOKEN\" \"$BRANCH_NAME\" \"$FILE_PATTERN\" \"$GITLAB_API_URL\"
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $VALUES_CLEANUP == "true"'

@@ -1,0 +1,82 @@
+
+# kubectl create secret generic kafka-ca-cert --from-file=/app/k8s/y3/truststore.jks --namespace=kafka-ui
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kafka-ui  
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-ui
+  namespace: kafka-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-ui
+  template:
+    metadata:
+      labels:
+        app: kafka-ui
+    spec:
+      containers:
+        - name: kafka-ui
+          image: provectuslabs/kafka-ui:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: KAFKA_CLUSTERS_0_NAME
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG
+              value: 'value'
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_CLIENT_DNS_LOOKUP
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION
+              value: "value"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_PASSWORD
+              value: "value"
+            - name: AUTH_TYPE
+              value: "value"
+            - name: SPRING_SECURITY_USER_NAME
+              value: "value"
+            - name: SPRING_SECURITY_USER_PASSWORD
+              value: "value"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "300m"
+          volumeMounts:
+            - name: kafka-ca-cert
+              mountPath: /etc/secrets
+              readOnly: true
+      volumes:
+        - name: kafka-ca-cert
+          secret:
+            secretName: kafka-ca-cert
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-ui
+  namespace: kafka-ui
+spec:
+  type: ClusterIP
+  selector:
+    app: kafka-ui
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080

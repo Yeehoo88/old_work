@@ -1,0 +1,95 @@
+namespace: kore
+
+components:
+  frontend:
+    enabled: true
+    replicaCount: 1
+    image:
+      repository: ghcr.io/kore3lab/kore-board.frontend
+      tag: latest
+      pullPolicy: IfNotPresent
+    service:
+      type: ClusterIP
+      port: 8080
+      targetPort: 8080
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "50m"
+      limits:
+        memory: "256Mi"
+        cpu: "100m"
+
+  backend:
+    enabled: true
+    replicaCount: 1
+    image:
+      repository: ghcr.io/kore3lab/kore-board.backend
+      tag: latest
+      pullPolicy: IfNotPresent
+    service:
+      port: 3001
+      targetPort: 3001
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "200m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+
+  terminal:
+    enabled: true
+    replicaCount: 1
+    image:
+      repository: ghcr.io/kore3lab/kore-board.terminal
+      tag: latest
+      pullPolicy: IfNotPresent
+    service:
+      port: 3003
+      targetPort: 3003
+    resources:
+      requests:
+        memory: "192Mi"
+        cpu: "200m"
+      limits:
+        memory: "384Mi"
+        cpu: "300m"
+
+  metricsscraper:
+    enabled: true
+    replicaCount: 1
+    image:
+      repository: ghcr.io/kore3lab/kore-board.metrics-scraper
+      tag: latest
+      pullPolicy: IfNotPresent
+    service:
+      port: 8000
+      targetPort: 8000
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "50m"
+      limits:
+        memory: "256Mi"
+        cpu: "100m"
+
+ingress:
+  enabled: true
+  hostname: "kboard.example.com"
+  className: nginx-internal
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  path: /
+  pathType: Prefix
+  tls:
+    - secretName: tls-secret-name
+      hosts:
+        - kboard.example.com
+
+rbac:
+  create: true
+  

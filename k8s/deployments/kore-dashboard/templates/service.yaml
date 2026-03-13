@@ -1,0 +1,23 @@
+{{- range $name, $component := .Values.components }}
+{{- if and $component.enabled $component.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Chart.Name }}-{{ $name }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    app.kubernetes.io/part-of: kore-board
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  type: {{ $component.service.type | default "ClusterIP" }}
+  ports:
+    - name: http
+      port: {{ $component.service.port | default 8080 }}
+      targetPort: {{ $component.service.targetPort | default 8080 }}
+      protocol: TCP
+  selector:
+    app.kubernetes.io/part-of: kore-board
+    app.kubernetes.io/component: {{ $name }}
+{{- end }}
+{{- end }}

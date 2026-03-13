@@ -1,0 +1,50 @@
+clusterName: elastic-single-node
+
+replicas: 1
+
+esJavaOpts: "-Xms384m -Xmx384m"
+
+esConfig:
+  elasticsearch.yml: |
+    xpack.security.enabled: true
+    xpack.security.http.ssl.enabled: false
+    cluster.routing.allocation.disk.watermark.low: 85%
+    cluster.routing.allocation.disk.watermark.high: 90%
+    cluster.routing.allocation.disk.watermark.flood_stage: 95%
+
+extraEnvs:
+  - name: discovery.type
+    value: "single-node"
+
+
+persistence:
+  enabled: true
+
+ilm:
+  enabled: true
+  policy:
+    name: log-lifecycle-policy
+    phases:
+      hot:
+        min_age: "0ms"
+        actions:
+          rollover:
+            max_size: "9gb"
+            max_age: "7d"
+      delete:
+        min_age: "14d"
+        actions:
+          delete: {}
+
+resources:
+  requests:
+    memory: "768Mi"
+    cpu: "500m"
+  limits:
+    memory: "1000Mi"
+    cpu: "800m"
+
+kibana:
+  enabled: false
+auth:
+  enabled: true

@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Chart.Name }}-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  ingressClassName: nginx-internal
+  tls:
+    - hosts:
+        - kubeview.example.com
+      secretName: kubeview-tls-secret
+  rules:
+    - host: {{ .Values.ingress.hostname }}
+      http:
+        paths:
+          - path: "/"
+            pathType: Prefix
+            backend:
+              service:
+                name: kubeview
+                port:
+                  number: 8000

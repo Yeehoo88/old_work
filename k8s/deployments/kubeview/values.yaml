@@ -1,0 +1,33 @@
+namespace: kubeview
+replicaCount: 1
+
+image:
+  repository: ghcr.io/benc-uk/kubeview
+  tag: 0.1.31
+  pullPolicy: IfNotPresent
+
+resources:
+  requests:
+    memory: "64Mi"
+    cpu: "100m"
+  limits:
+    memory: "128Mi"
+    cpu: "200m"
+
+service:
+  port: 80
+  targetPort: 8000
+
+ingress:
+  enabled: true
+  hostname: "kubeview.example.com"
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  path: /
+  pathType: Prefix
+rbac:
+  create: true
+
+targetKubeconfigBase64: ""

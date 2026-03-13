@@ -1,0 +1,5 @@
+apiVersion: v2
+name: kore-dashboard
+description: A Helm chart for Kore3lab Dashboard
+version: 0.1.0
+appVersion: "0.5.6"

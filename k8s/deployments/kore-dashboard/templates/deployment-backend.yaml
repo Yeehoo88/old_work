@@ -1,0 +1,66 @@
+{{- if .Values.components.backend.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}-backend
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/part-of: kore-board
+    app.kubernetes.io/component: backend
+spec:
+  replicas: {{ .Values.components.backend.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: kore-board
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kore-board
+        app.kubernetes.io/component: backend
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/auth-path: "auth/k8s-infra-injector"
+        vault.hashicorp.com/role: "k8s-infra-secrets-read"
+        vault.hashicorp.com/secret-volume-path-config: "/k8sconfig/kubeconfig"
+        vault.hashicorp.com/agent-inject-secret-config: "secret/k8s-infra/aboard"
+        vault.hashicorp.com/agent-inject-template-config: |
+          {{`{{- with secret "secret/k8s-infra/aboard" -}}`}}
+          {{`{{ .Data.data.KUBECONFIG_INFRA_RO }}`}}
+          {{`{{- end }}`}}
+    spec:
+      serviceAccountName: {{ .Chart.Name }}
+      containers:
+        - name: backend
+          image: "{{ .Values.components.backend.image.repository }}:{{ .Values.components.backend.image.tag }}"
+          imagePullPolicy: {{ .Values.components.backend.image.pullPolicy }}
+          args:
+            - --kubeconfig=/k8sconfig/kubeconfig/config
+            - --metrics-scraper-url=http://kore-dashboard-metricsscraper:8000
+            - --terminal-url=http://kore-dashboard-terminal:3003
+            - --log-level=info
+            - --auth=strategy=cookie,secret=static-token,token=token
+          ports:
+            - containerPort: {{ .Values.components.backend.service.targetPort }}
+              protocol: TCP
+          volumeMounts:
+            - mountPath: /k8sconfig
+              name: kubeconfig-volume
+            - mountPath: /app/data
+              name: data-volume
+            - mountPath: /tmp
+              name: tmp-volume
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsUser: 1001
+            runAsGroup: 2001
+          resources:
+            {{- toYaml .Values.components.backend.resources | nindent 12 }}
+      volumes:
+        - name: kubeconfig-volume
+          emptyDir: {}
+        - name: data-volume
+          emptyDir: {}
+        - name: tmp-volume
+          emptyDir: {}
+{{- end }}

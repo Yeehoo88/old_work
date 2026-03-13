@@ -1,0 +1,211 @@
+helm repo add external-secrets https://charts.external-secrets.io
+helm install external-secrets external-secrets/external-secrets -n external-secrets --create-namespace
+
+
+cat <<EOF > auth-sa-secret.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-auth-sa
+  namespace: vault
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-auth-secret
+  namespace: vault
+  annotations:
+    kubernetes.io/service-account.name: vault-auth-sa
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: token-reviewer-role
+rules:
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-auth-token-review-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: token-reviewer-role
+subjects:
+- kind: ServiceAccount
+  name: vault-auth-sa
+  namespace: vault
+EOF
+
+
+#check token:
+kubectl get secret vault-auth-secret -n vault -o jsonpath='{.data.token}' | base64 --decode
+
+#for_vaultauthconfig
+kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > ca.crt
+kubectl config view --raw -o jsonpath='{.clusters[0].cluster.server}'
+export JWT_TOKEN=$(kubectl get secret vault-auth-secret -n vault -o jsonpath='{.data.token}' | base64 --decode)
+
+vault auth enable -path=infra kubernetes
+vault write auth/infra/config \
+    token_reviewer_jwt="token" \
+    kubernetes_host="https://example.com" \
+    kubernetes_ca_cert=@ca.crt
+
+
+cat <<EOF > infra-secrets-read-policy.hcl
+#
+# Policy name: infra-secrets-read
+#
+path "secret/infra/*" {
+  capabilities = [ "read", "list" ]
+}
+EOF
+vault policy write infra-secrets-read infra-secrets-read-policy.hcl
+
+cat <<EOF > infra-secrets-read-role.json
+{
+  "bound_service_account_names": ["*"],
+  "bound_service_account_namespaces": ["*"],
+  "policies": ["infra-secrets-read"]
+}
+EOF
+vault write auth/infra/role/infra-secrets-read @infra-secrets-read-role.json
+
+
+cat <<EOF > css.yaml
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: tls-secret-store
+spec:
+  provider:
+    vault:
+      server: "https://vault.example.com"
+      path: "secret"
+      version: "v2"
+      auth:
+        kubernetes:
+          mountPath: "infra"
+          role: "infra-secrets-read"
+          secretRef:
+            name: vault-auth-secret
+            key: token
+            namespace: vault
+EOF
+
+#check css
+kubectl describe css tls-secret-store
+
+
+#cj
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tls-infra-cron-create-es
+  namespace: vault
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tls-infra-cron-create-es
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["external-secrets.io"]
+  resources: ["externalsecrets"]
+  verbs: ["create", "update", "patch", "delete", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tls-infra-cron-create-es
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tls-infra-cron-create-es
+subjects:
+- kind: ServiceAccount
+  name: tls-infra-cron-create-es
+  namespace: vault
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: external-secret-tls-infra-script
+  namespace: vault
+data:
+  sync-external-secrets.sh: |
+    #!/bin/bash
+
+    LABEL_SELECTOR="tls-infra-sync=true"
+    EXTERNAL_SECRET_TEMPLATE='
+    apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: tls-infra-sync
+      namespace: %s
+    spec:
+      refreshInterval: 1m
+      secretStoreRef:
+        name: tls-secret-store
+        kind: ClusterSecretStore
+      target:
+        name: tls-infra
+        creationPolicy: Orphan
+        template:
+          type: kubernetes.io/tls
+      data:
+      - secretKey: tls.crt
+        remoteRef:
+          key: secret/data/infra/tls/domain
+          property: fullchain
+      - secretKey: tls.key
+        remoteRef:
+          key: secret/data/infra/tls/domain
+          property: privkey
+    '
+
+    NAMESPACES=$(kubectl get namespaces -l $LABEL_SELECTOR -o jsonpath="{.items[*].metadata.name}")
+
+    for NS in $NAMESPACES; do
+      EXTERNAL_SECRET=$(printf "$EXTERNAL_SECRET_TEMPLATE" "$NS")
+
+      if ! kubectl get externalsecret tls-infra -n $NS &> /dev/null; then
+        echo "$EXTERNAL_SECRET" | kubectl apply -f -
+        echo "Created ExternalSecret in namespace: $NS"
+      else
+        echo "ExternalSecret already exists in namespace: $NS"
+      fi
+    done
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: external-secret-tls-infra
+  namespace: vault
+spec:
+  schedule: "*/1 * * * *"
+  jobTemplate:
+    spec:
+      ttlSecondsAfterFinished: 30
+      template:
+        spec:
+          serviceAccountName: tls-infra-cron-create-es
+          containers:
+          - name: external-secret-tls-infra
+            image: bitnami/kubectl:latest
+            command: ["/bin/sh", "-c", "cp /scripts/sync-external-secrets.sh /tmp/ && chmod +x /tmp/sync-external-secrets.sh && /tmp/sync-external-secrets.sh"]
+            volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+          volumes:
+          - name: scripts
+            configMap:
+              name: external-secret-tls-infra-script
+          restartPolicy: OnFailure

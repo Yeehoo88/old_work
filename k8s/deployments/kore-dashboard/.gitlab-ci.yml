@@ -1,0 +1,57 @@
+stages:
+  - dashboard
+
+deploy_dashboard:
+  stage: dashboard
+  image: "$REGISTRY/custom-images/utility-image:1.0.1"  
+  before_script:
+    - apk add --no-cache kubectl helm yq openssl
+    - curl -o vault.zip https://nexus.example.com/other-repo/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCRO_ROLE_ID\", \"secret_id\": \"$KCRO_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - |
+    - HOST_KUBECONFIG=$(vault kv get -field=KUBECONFIG_INFRA secret/kubeconfigs)
+    - echo "$HOST_KUBECONFIG" > /tmp/host_kubeconfig
+    - export KUBECONFIG=/tmp/host_kubeconfig
+    - kubectl create namespace kore || true
+    - kubectl label ns kore tls-secret-sync=true
+    - helm upgrade --install kore-dashboard . --namespace kore --values values.yaml
+    - kubectl rollout status deployment/kore-dashboard-frontend -n kore
+    - kubectl rollout status deployment/kore-dashboard-backend -n kore
+    - kubectl rollout status deployment/kore-dashboard-metricsscraper -n kore
+    - kubectl rollout status deployment/kore-dashboard-terminal -n kore
+    - kubectl get all -n kore
+    - |
+      echo "Dashboard URL: https://$(yq '.ingress.hostname' values.yaml)"
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+
+delete_dashboard:
+  stage: dashboard
+  image: "$REGISTRY/custom-images/utility-image:1.0.1"
+  before_script:
+    - apk add --no-cache kubectl helm
+    - curl -o vault.zip https://nexus.example.com/other-repo/zip/vault_1.18.1_linux_amd64.zip
+    - unzip vault.zip
+    - mv vault /usr/local/bin/
+    - |
+      VAULT_TOKEN=$(curl --request POST --data "{\"role_id\": \"$KCRO_ROLE_ID\", \"secret_id\": \"$KCRO_SECRET_ID\"}" $VAULT_ADDR/v1/auth/approle/login | jq -r '.auth.client_token')
+      export VAULT_TOKEN
+  script:
+    - HOST_KUBECONFIG=$(vault kv get -field=KUBECONFIG_INFRA secret/kubeconfigs)
+    - echo "$HOST_KUBECONFIG" > /tmp/host_kubeconfig
+    - export KUBECONFIG=/tmp/host_kubeconfig
+    - helm uninstall kore-dashboard --namespace kore || true
+    - kubectl delete namespace kore || true
+  tags:
+    - tag1
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual

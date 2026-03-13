@@ -1,0 +1,94 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rsyslog-config
+  namespace: rsyslog
+data:
+  rsyslog.conf: |
+    module(load="/usr/lib/x86_64-linux-gnu/rsyslog/imuxsock.so")
+    module(load="/usr/lib/x86_64-linux-gnu/rsyslog/imtcp.so")
+    module(load="/usr/lib/x86_64-linux-gnu/rsyslog/imudp.so")
+    module(load="/usr/lib/x86_64-linux-gnu/rsyslog/omelasticsearch.so")
+    input(type="imudp" port="514")
+    input(type="imtcp" port="514")
+    
+    template(name="pg-dyn-index" type="string" string="pg-logs-%timereported:::date-year%-%timereported:::date-month%-%timereported:::date-day%")
+    
+    template(name="custom-json-template" type="list") {
+      constant(value="{")
+      constant(value="\"timestamp\":\"") property(name="timereported" dateFormat="rfc3339")
+      constant(value="\",\"HOSTNAME\":\"") property(name="hostname")
+      constant(value="\",\"MESSAGE\":\"") property(name="msg" format="json")
+      constant(value="\",\"PRIORITY\":\"") property(name="pri")
+      constant(value="\",\"syslogtag\":\"") property(name="syslogtag")
+      constant(value="\"}")
+    }
+    
+    *.* action(type="omelasticsearch" server="server-addr" serverport="port" template="custom-json-template" searchIndex="pg-dyn-index" dynSearchIndex="on" bulkmode="on" queue.type="linkedlist" queue.size="5000" uid="uid" pwd="pwd" searchType="" retryFailures="on" retryRuleset="retry")
+    
+    ruleset(name="retry") {
+      *.* action(type="omelasticsearch" server="server-addr" serverport="port" template="custom-json-template" searchIndex="pg-dyn-index" dynSearchIndex="on" bulkmode="on" queue.type="linkedlist" queue.size="5000" uid="uid" pwd="pwd" searchType="")
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rsyslog-deployment
+  namespace: rsyslog
+  labels:
+    app: rsyslog
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rsyslog
+  template:
+    metadata:
+      labels:
+        app: rsyslog
+    spec:
+      containers:
+      - name: rsyslog
+        image: rsyslog/rsyslog-collector:latest
+        command: ["/bin/sh", "-c", "rsyslogd -n -d"]
+        ports:
+        - containerPort: 514
+          protocol: UDP
+        - containerPort: 514
+          protocol: TCP
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "200m"
+            memory: "256Mi"
+        volumeMounts:
+        - name: config-volume
+          mountPath: /etc/rsyslog.conf
+          subPath: rsyslog.conf
+          readOnly: true
+      volumes:
+      - name: config-volume
+        configMap:
+          name: rsyslog-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rsyslog-lb
+  namespace: rsyslog
+spec:
+  type: LoadBalancer
+  selector:
+    app: rsyslog
+  ports:
+  - name: udp-514
+    protocol: UDP
+    port: 514
+    targetPort: 514
+  - name: tcp-514
+    protocol: TCP
+    port: 514
+    targetPort: 514
